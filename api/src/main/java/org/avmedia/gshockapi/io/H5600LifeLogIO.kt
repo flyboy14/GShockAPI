@@ -25,8 +25,22 @@ object H5600LifeLogIO {
 
     private val mutex = Mutex()
 
+    /**
+     * True while this transfer runs. Upstream's code checks it through [WatchExchange.transferRunning] and
+     * [org.avmedia.gshockapi.casio.ConnectionSetup.busy]: settings reads, the connection setup, the workout
+     * download and notification texts wait instead of answering into the transfer.
+     */
+    @Volatile var isActive = false
+        private set
+
     suspend fun download(): H5600LifeLog.Result? = mutex.withLock {
         check(H5600SettingsIO.isSupported()) { "Not a DW-H5600 family watch" }
+        // Like upstream's transfers: not before the connection setup is idle and the watch said `47 01`,
+        // not in the middle of a settings or time exchange, not right after another transfer.
+        if (!org.avmedia.gshockapi.casio.ConnectionSetup.awaitWatchSetup()) Timber.w("LifeLog: no 47 01 from the watch yet, going on")
+        WatchExchange.awaitNoSettingsExchange()
+        WatchExchange.awaitSettledAfterTransfer()
+        isActive = true
         val inbox = Channel<Pair<UUID, ByteArray>>(Channel.UNLIMITED)
         val waiting = java.util.concurrent.atomic.AtomicReference<Pair<Int, CompletableDeferred<ByteArray>>?>(null)
 
@@ -86,6 +100,9 @@ object H5600LifeLogIO {
         } finally {
             RawNotifications.listener = null
             inbox.close()
+            isActive = false
+            WatchExchange.onTransferEnded()
+            org.avmedia.gshockapi.casio.ConnectionSetup.onTransferEnded()
         }
     }
 

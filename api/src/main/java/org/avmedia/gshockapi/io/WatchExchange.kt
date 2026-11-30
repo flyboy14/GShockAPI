@@ -11,7 +11,7 @@ object WatchExchange {
     val mutex = Mutex()
 
     /** True while a LifeLog, workout or tide transfer runs; a test seam. */
-    @Volatile var transferRunning: () -> Boolean = { H5600HealthIO.isActive || H5600WorkoutIO.isActive || TideTransferIO.isActive }
+    @Volatile var transferRunning: () -> Boolean = { H5600HealthIO.isActive || H5600LifeLogIO.isActive || H5600WorkoutIO.isActive || TideTransferIO.isActive }
 
     private val exchanges = java.util.concurrent.atomic.AtomicInteger(0)
 

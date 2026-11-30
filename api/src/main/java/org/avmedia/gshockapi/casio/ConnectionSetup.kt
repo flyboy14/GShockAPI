@@ -39,7 +39,10 @@ object ConnectionSetup {
     @Volatile var afterSetup: (List<Int>) -> Unit = { org.avmedia.gshockapi.io.H5600WorkoutIO.onSetupDone(it) }
 
     /** Set by the transfer code: while a LifeLog transfer runs the setup does not start. */
-    @Volatile var busy: () -> Boolean = { org.avmedia.gshockapi.io.H5600HealthIO.isActive || org.avmedia.gshockapi.io.H5600WorkoutIO.isActive }
+    @Volatile var busy: () -> Boolean = {
+        org.avmedia.gshockapi.io.H5600HealthIO.isActive || org.avmedia.gshockapi.io.H5600LifeLogIO.isActive ||
+            org.avmedia.gshockapi.io.H5600WorkoutIO.isActive
+    }
 
     /**
      * The end of the setup, run on every connection (kind 14 included): the time and the DST values.

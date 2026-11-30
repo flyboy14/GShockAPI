@@ -69,7 +69,8 @@ object NotificationSender {
 
     /** True while a transfer holds the link; the default asks the transfers. */
     @Volatile var busy: () -> Boolean = {
-        org.avmedia.gshockapi.io.H5600HealthIO.isActive || org.avmedia.gshockapi.io.H5600WorkoutIO.isActive
+        org.avmedia.gshockapi.io.H5600HealthIO.isActive || org.avmedia.gshockapi.io.H5600LifeLogIO.isActive ||
+            org.avmedia.gshockapi.io.H5600WorkoutIO.isActive
     }
 
     /** One write on the notification characteristic; true when its write result came. */
