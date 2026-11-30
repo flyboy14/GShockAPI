@@ -121,15 +121,46 @@ object H5600LifeLog {
         return (drsp[2].toInt() and 0xFF) to len
     }
 
-    /** CONVOY `05 …` notifications -> LifeLog byte stream (drop 0x05 and 2-byte checksum, XOR 0xFF). */
-    fun stream(convoy: List<ByteArray>): ByteArray {
+    /**
+     * CONVOY `05 …` notifications -> LifeLog byte stream, XOR 0xFF. The watch sends each block (the
+     * 20-byte header, then one block per announced frame, in announcement order) as chunks of 512
+     * data bytes, each followed by a 2-byte checksum; a chunk spans several notifications, so the
+     * checksum is not at the end of a notification (this used to drop 2 bytes from every
+     * notification). Fix ported from izivkov/GShockAPI 4d853fd. [announced] must keep the
+     * announcement order; whatever follows the announced blocks (a transfer cut short) is read as
+     * one more block.
+     */
+    fun stream(convoy: List<ByteArray>, announced: Map<Int, Int>): ByteArray {
+        val payload = java.io.ByteArrayOutputStream()
+        convoy.filter { it.size > 1 && it[0] == 0x05.toByte() }.forEach { payload.write(it, 1, it.size - 1) }
+        val raw = payload.toByteArray()
         val out = java.io.ByteArrayOutputStream()
-        convoy.filter { it.size >= 3 && it[0] == 0x05.toByte() }.forEach { out.write(it, 1, it.size - 3) }
+        var pos = 0
+        val blocks = listOf(announced[0] ?: HEADER_SIZE) + announced.filterKeys { it != 0 }.values
+        for (length in blocks) {
+            var remaining = length
+            while (remaining > 0 && pos < raw.size) {
+                val take = minOf(CHUNK_BYTES, remaining, raw.size - pos)
+                out.write(raw, pos, take)
+                pos += take + CHECKSUM_BYTES
+                remaining -= take
+            }
+        }
+        while (pos < raw.size) {
+            val left = raw.size - pos
+            val take = if (left > CHUNK_BYTES + CHECKSUM_BYTES) CHUNK_BYTES else maxOf(0, left - CHECKSUM_BYTES)
+            out.write(raw, pos, take)
+            pos += take + CHECKSUM_BYTES
+        }
         return out.toByteArray().map { (it.toInt() xor 0xFF).toByte() }.toByteArray()
     }
 
+    private const val HEADER_SIZE = 20
+    private const val CHUNK_BYTES = 512
+    private const val CHECKSUM_BYTES = 2
+
     fun decode(convoy: List<ByteArray>, announced: Map<Int, Int>): Result? {
-        val s = stream(convoy)
+        val s = stream(convoy, announced)
         if (s.size < 20 || !s.copyOfRange(0, 5).contentEquals(HEADER_MAGIC)) return null
         val u = { i: Int -> s[i].toInt() and 0xFF }
         val tUtc = LocalDateTime.of(2000 + u(5), u(6), u(7), u(8), u(9))
