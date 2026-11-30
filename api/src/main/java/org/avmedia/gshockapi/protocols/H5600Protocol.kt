@@ -52,9 +52,7 @@ object H5600Protocol : StandardProtocol() {
                 super.dataReceivedHandlers -
                     CasioConstants.CHARACTERISTICS.CASIO_ACTIVITY_RECORD.code +
                     mapOf(
-                        // The basic settings (0x13) are read through RawSettingIO, which takes the answer to its own request; an
-                        // unsolicited one must not complete SettingsIO's request with half the fields.
-                        CasioConstants.CHARACTERISTICS.CASIO_SETTING_FOR_BASIC.code to RawSettingIO::onReceived,
+                        // 0x13 stays with SettingsIO (the base map): this fork reads the basic settings there.
                         ConnectionKeepAlive.CHECK to ConnectionKeepAlive::onCheck,
                         ConnectionKeepAlive.SETUP to ConnectionKeepAlive::onSetup,
                         0x3D to NotificationGate::onManager,

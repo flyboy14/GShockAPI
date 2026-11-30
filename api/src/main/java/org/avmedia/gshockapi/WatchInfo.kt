@@ -408,10 +408,9 @@ data object WatchInfo {
                 hasStepCounter = true,
                 // Module 3516 (DW-H5600) user manual: faces 1 to 3. Module 3586 (GBX-H5600) adds face 4, see facesByName.
                 faceCount = 3,
-                // Upstream routes the DW-H5600 to H5600Protocol (its connection setup, keep-alive answers,
-                // workout download on connect, chunked notifications through its WatchLink queue). This
-                // fork stays on the standard protocol, which its scheduler was tested with; adopt it
-                // separately, with a live test.
+                // TRY (branch try-h5600-protocol): upstream's H5600Protocol — its connection setup,
+                // keep-alive answers, workout download on connect, chunked notifications, WatchLink queue.
+                protocol = org.avmedia.gshockapi.protocols.H5600Protocol,
             ),
             ModelInfo(model = WatchModel.DW, hasAutoLight = true, hasReminders = false),
             ModelInfo(

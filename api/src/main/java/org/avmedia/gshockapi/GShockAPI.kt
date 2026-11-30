@@ -673,10 +673,8 @@ class GShockAPI(private val context: Context) : IGShockAPI {
      * @see AppNotification for notification object structure
      * @see NotificationType for supported notification types */
     override fun sendAppNotification(notification: AppNotification) {
-        // One write (packet kept within AppNotificationIO.MAX_PACKET), in order with the other writes.
-        // Upstream's NotificationSender (chunks, gate) is wired to H5600Protocol, which this fork does not use.
-        val encodedBuffer = AppNotificationIO.encodeNotificationPacket(notification)
-        IO.writeCmd(GetSetMode.NOTIFY, AppNotificationIO.xorEncodeBuffer(encodedBuffer))
+        // TRY: upstream's NotificationSender (chunks by MTU, 2 s apart on H5600Protocol, held during transfers).
+        queueAppNotification(notification)
     }
 
     override suspend fun sendAppNotificationAndWait(notification: AppNotification): org.avmedia.gshockapi.casio.NotificationSender.Outcome =

@@ -196,7 +196,8 @@ object Connection {
         handle: GetSetMode,
         data: ByteArray,
     ) {
-        writes.trySend(handle to data)
+        // TRY: upstream's queue (one request at a time, a read waits for its answer).
+        WatchLink.write(handle, data)
     }
 
     /**
