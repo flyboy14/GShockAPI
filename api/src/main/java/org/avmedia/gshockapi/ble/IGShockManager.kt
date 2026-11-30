@@ -475,6 +475,12 @@ private class GShockManagerImpl(
         if (isStartupRead) {
             Timber.i("Queueing startup read: request=0x$requestHex characteristic=${characteristic?.uuid} writeType=$writeType")
         }
+        // Every packet to the watch, for matching watch-side effects (e.g. sun dashes) to what was
+        // sent. Notification texts are personal: only their length is logged.
+        Timber.tag("BLE-TX").i(
+            "%s %s", handle.name,
+            if (handle == GetSetMode.NOTIFY) "[${data.size} bytes]" else requestHex.take(120),
+        )
 
         try {
             val request = writeCharacteristic(characteristic, data, writeType)

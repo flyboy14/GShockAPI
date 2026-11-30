@@ -12,6 +12,7 @@ import android.content.Context
 import androidx.appcompat.app.AppCompatActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.avmedia.gshockapi.DeviceInfo
 import org.avmedia.gshockapi.ProgressEvents
@@ -129,18 +130,38 @@ object Connection {
         requireBleManager().setDataCallback(dataCallback)
     }
 
+    /**
+     * Packets go to the watch strictly in the order [write] was called. Each write used to get its
+     * own coroutine on Dispatchers.IO (several threads), so two writes made back to back could
+     * reach the BLE queue swapped. On the DW-H5600 the time (0x09) then sometimes arrived before
+     * the home location (0x24) and the watch showed sunrise/sunset as dashes until the next time
+     * write (seen 2026-11-30 15:11:48: `09` logged before `24`, dashes at once).
+     */
+    private val writes = Channel<Pair<GetSetMode, ByteArray>>(Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            for ((handle, data) in writes) {
+                val manager = bleManager
+                if (manager == null) {
+                    ProgressEvents.onNext("ApiError", "Connection manager is not initialized")
+                } else {
+                    try {
+                        manager.write(handle, data)
+                    } catch (e: Exception) { // one failed write must not stop the queue
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        Timber.e(e, "write failed")
+                    }
+                }
+            }
+        }
+    }
+
     fun write(
         handle: GetSetMode,
         data: ByteArray,
     ) {
-        scope.launch {
-            val manager = bleManager
-            if (manager == null) {
-                ProgressEvents.onNext("ApiError", "Connection manager is not initialized")
-            } else {
-                manager.write(handle, data)
-            }
-        }
+        writes.trySend(handle to data)
     }
 
     fun isServiceSupported(handle: GetSetMode): Boolean = bleManager?.isServiceSupported(handle) == true

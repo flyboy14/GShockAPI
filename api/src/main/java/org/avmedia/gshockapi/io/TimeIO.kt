@@ -127,14 +127,16 @@ object TimeIOFunctional {
      *
      * Returns 10-byte array matching Casio CASIO_CURRENT_TIME characteristic:
      * [0-1] Year (little-endian), [2] Month, [3] Day, [4] Hour, [5] Minute,
-     * [6] Second, [7] Day of week, [8] Nano-second fraction, [9] Reserved
+     * [6] Second, [7] Day of week (Mon=1..Sun=7), [8] 1/256 s, [9] Adjust reason (CTS layout)
      *
      * No side effects - pure encoding.
      */
     fun prepareCurrentTime(date: LocalDateTime): ByteArray {
         val arr = ByteArray(10)
         val year = date.year
-        val weekdayZeroBased = (date.dayOfWeek.value + 6) % 7 // Monday=0..Sunday=6, matches Python datetime.weekday()
+        // Bluetooth CTS day of week, Monday=1..Sunday=7: the CASIO app sends Mon 01, Fri 05, Sat 06
+        // (DW-H5600 captures 2026-08/10/11). Upstream sent Monday=0 (one day behind every day).
+        val weekday = date.dayOfWeek.value
 
         arr[0] = (year ushr 0 and 0xff).toByte()
         arr[1] = (year ushr 8 and 0xff).toByte()
@@ -143,7 +145,7 @@ object TimeIOFunctional {
         arr[4] = date.hour.toByte()
         arr[5] = date.minute.toByte()
         arr[6] = date.second.toByte()
-        arr[7] = weekdayZeroBased.toByte()
+        arr[7] = weekday.toByte()
         arr[8] = ((date.nano.toLong() * 256) / 1_000_000_000).toByte()
         arr[9] = 1 // or 0?
         return arr
