@@ -84,13 +84,16 @@ object AppNotificationIOFunctional {
      * Pure decoder: Decodes notification packet from byte array.
      *
      * Parses protocol buffer format:
-     * - Header (6 bytes): 00 00 00 00 00 01
+     * - Header (6 bytes): id (4, low byte first), 00, 01
      * - Type (1 byte), Timestamp (15 bytes), then 4 length-prefixed strings
      * No side effects - pure transformation.
      */
     fun decodeNotificationPacket(buf: ByteArray): AppNotification {
         var offset = 0
         require(buf.size >= 6) { "Buffer too short" }
+        val id =
+            (buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8) or
+                ((buf[2].toInt() and 0xFF) shl 16) or ((buf[3].toInt() and 0xFF) shl 24)
         offset += 6
 
         val typeByte = buf[offset++].toInt()
@@ -113,6 +116,7 @@ object AppNotificationIOFunctional {
             title = title,
             shortText = shortText,
             text = text,
+            id = id,
         )
     }
 
@@ -152,7 +156,7 @@ object AppNotificationIOFunctional {
      * Pure encoder: Encodes AppNotification to protocol buffer format.
      *
      * Builds complete notification packet:
-     * - Header (6 bytes): 00 00 00 00 00 01
+     * - Header (6 bytes): id (4, low byte first), 00, 01
      * - Type (1 byte), Timestamp (15 bytes)
      * - App name, title, short text, and full text as length-prefixed strings
      * The whole packet is kept within [MAX_PACKET] bytes (one BLE write; Android cut longer ones
@@ -160,8 +164,11 @@ object AppNotificationIOFunctional {
      * the earlier ones left.
      * No side effects - pure transformation.
      */
+    fun idBytes(id: Int): ByteArray = byteArrayOf(id.toByte(), (id shr 8).toByte(), (id shr 16).toByte(), (id shr 24).toByte())
+
     fun encodeNotificationPacket(data: AppNotification): ByteArray {
-        val head = byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00, 0x01, data.type.value.toByte()) +
+        // Bytes 0-3: notification id, low byte first (upstream: the watch keeps notifications by id).
+        val head = idBytes(data.id) + byteArrayOf(0x00, 0x01, data.type.value.toByte()) +
             data.timestamp.toByteArray(Charsets.US_ASCII)
         var left = MAX_PACKET - head.size - 4 * 2 // four length prefixes
         val fields = listOf(data.app, data.title, data.shortText, data.text).map { s ->
@@ -191,6 +198,8 @@ object AppNotificationIO {
     ): String = AppNotificationIOFunctional.xorEncodeBufferStr(decodedBytes, key)
 
     fun decodeNotificationPacket(buf: ByteArray): AppNotification = AppNotificationIOFunctional.decodeNotificationPacket(buf)
+
+    fun idBytes(id: Int): ByteArray = byteArrayOf(id.toByte(), (id shr 8).toByte(), (id shr 16).toByte(), (id shr 24).toByte())
 
     fun encodeNotificationPacket(data: AppNotification): ByteArray = AppNotificationIOFunctional.encodeNotificationPacket(data)
 }

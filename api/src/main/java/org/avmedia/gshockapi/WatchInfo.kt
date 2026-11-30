@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import org.avmedia.gshockapi.protocols.AnalogueProtocol
 import org.avmedia.gshockapi.protocols.MipProtocol
+import org.avmedia.gshockapi.protocols.OceanusProtocol
 import org.avmedia.gshockapi.protocols.StandardProtocol
 import org.avmedia.gshockapi.protocols.WatchProtocol
 
@@ -153,6 +154,27 @@ data object WatchInfo {
     val settingsSize: Int
         @RequiresApi(Build.VERSION_CODES.O)
         get() = getState().info.settingsSize
+    val hasScratchpad: Boolean
+        @RequiresApi(Build.VERSION_CODES.O)
+        get() = getState().info.hasScratchpad
+    val hasTimer: Boolean
+        @RequiresApi(Build.VERSION_CODES.O)
+        get() = getState().info.hasTimer
+    val hasLight: Boolean
+        @RequiresApi(Build.VERSION_CODES.O)
+        get() = getState().info.hasLight
+    val hasOperationTone: Boolean
+        @RequiresApi(Build.VERSION_CODES.O)
+        get() = getState().info.hasOperationTone
+    val hasWatchSettings: Boolean
+        @RequiresApi(Build.VERSION_CODES.O)
+        get() = getState().info.hasWatchSettings
+    val hasTimeAdjustmentMinutes: Boolean
+        @RequiresApi(Build.VERSION_CODES.O)
+        get() = getState().info.hasTimeAdjustmentMinutes
+    val hasAppNotifications: Boolean
+        @RequiresApi(Build.VERSION_CODES.O)
+        get() = getState().info.hasAppNotifications
 
     val protocol: WatchProtocol
         @RequiresApi(Build.VERSION_CODES.O)
@@ -186,6 +208,7 @@ data object WatchInfo {
         GW_BX5600,
         MTG_B1000,
         MTG_B3000,
+        OCW_S400,
         GENERIC,
     }
 
@@ -228,6 +251,20 @@ data object WatchInfo {
         val hasExerciseProfile: Boolean = false,
         val settingsSize: Int = 17,
         val protocol: WatchProtocol = StandardProtocol,
+        // The 10-byte user area of app information (0x22) is used as a scratchpad.
+        // Disable for watches that keep their own data in 0x22.
+        val hasScratchpad: Boolean = true,
+        val hasTimer: Boolean = true,
+        val hasLight: Boolean = true,
+        val hasOperationTone: Boolean = true,
+        // Basic watch settings (0x13): language, date/time format, light, tone...
+        val hasWatchSettings: Boolean = true,
+        // "Adjustment time minutes" in BLE settings (0x11) can be changed by the user.
+        val hasTimeAdjustmentMinutes: Boolean = true,
+        // The faces a person can choose (0x51 index 0): 1 to faceCount, 0 = no face setting.
+        val faceCount: Int = 0,
+        // Shows phone notifications. A watch that does not may still list the notification characteristic.
+        val hasAppNotifications: Boolean = true,
     )
 
     // =========================================================================
@@ -369,6 +406,12 @@ data object WatchInfo {
                 alwaysConnected = true, hasDateFormat = false,
                 weekLanguageSupported = false,
                 hasStepCounter = true,
+                // Module 3516 (DW-H5600) user manual: faces 1 to 3. Module 3586 (GBX-H5600) adds face 4, see facesByName.
+                faceCount = 3,
+                // Upstream routes the DW-H5600 to H5600Protocol (its connection setup, keep-alive answers,
+                // workout download on connect, chunked notifications through its WatchLink queue). This
+                // fork stays on the standard protocol, which its scheduler was tested with; adopt it
+                // separately, with a live test.
             ),
             ModelInfo(model = WatchModel.DW, hasAutoLight = true, hasReminders = false),
             ModelInfo(
@@ -403,6 +446,32 @@ data object WatchInfo {
                 alwaysConnected = true,
                 findButtonUserDefined = true,
                 hasPowerSavingMode = false,
+            ),
+            ModelInfo(
+                // Oceanus analog, single button (A). Supports pairing, time sync (following the
+                // phone's time zone), battery/temperature, auto-sync on/off and phone finder only.
+                model = WatchModel.OCW_S400,
+                alarmCount = 0,
+                hasAutoLight = false,
+                hasReminders = false,
+                weekLanguageSupported = false,
+                worldCities = false,
+                hasWorldCities = false,
+                hasHomeTime = false,
+                batteryLevelLowerLimit = 14,
+                batteryLevelUpperLimit = 20,
+                hasPowerSavingMode = false,
+                hasDateFormat = false,
+                hasTimeFormat = false,
+                hasHourlyChime = false,
+                hasScratchpad = false,
+                hasTimer = false,
+                hasLight = false,
+                hasOperationTone = false,
+                hasWatchSettings = false,
+                hasTimeAdjustmentMinutes = false,
+                hasAppNotifications = false,
+                protocol = OceanusProtocol,
             ),
             ModelInfo(model = WatchModel.GENERIC),
         )
@@ -481,7 +550,7 @@ data object WatchInfo {
             // Module 3577: GM-H5600
             put("GM-H5600", WatchModel.DW_H5600)
             // Module 3586: GBX-H5600
-            put("GBX-H5600", WatchModel.GBD)
+            put("GBX-H5600", WatchModel.DW_H5600)
             // Module 3587: GDG-B100
             put("GDG-B100", WatchModel.GBD)
             // Module 3599: GWF-300
@@ -523,11 +592,11 @@ data object WatchInfo {
             // Module 5672: MTG-B3000
             put("MTG-B3000", WatchModel.MTG_B3000)
             // Module 5701: OCW-S7000
-            put("OCW-S7000", WatchModel.GENERIC)
+            put("OCW-S7000", WatchModel.OCW_S400)
             // Module 5713: GWG-B1000
             put("GWG-B1000", WatchModel.GW)
             // Module 5728: OCW-S400
-            put("OCW-S400", WatchModel.GENERIC)
+            put("OCW-S400", WatchModel.OCW_S400)
             // Module 5736: GA-B010
             put("GA-B010", WatchModel.GA)
             // Module 5737: GBA-950
@@ -643,18 +712,65 @@ data object WatchInfo {
             put("OCW-P3000", WatchModel.GENERIC)
         }
 
+    /** Pure: the model name in a Bluetooth device name ("CASIO GBX-H5600" is "GBX-H5600"). */
+    private fun modelNameOf(name: String): String = name.removePrefix("CASIO ").trim()
+
     /** Pure: derive the short name from the Bluetooth device name. */
-    private fun deriveShortName(name: String): String = name.removePrefix("CASIO ").trim().split(" ").firstOrNull().orEmpty()
+    private fun deriveShortName(name: String): String = modelNameOf(name).split(" ").firstOrNull().orEmpty()
 
     /** Pure: resolve only an exact official model name; never use partial matching. */
     private fun resolveModel(name: String): WatchModel {
-        val modelName = name.removePrefix("CASIO ").trim()
-        return exactModelMap[modelName] ?: WatchModel.GENERIC
+        return exactModelMap[modelNameOf(name)] ?: WatchModel.GENERIC
     }
 
     /** Pure: look up ModelInfo, falling back to GENERIC. */
     @RequiresApi(Build.VERSION_CODES.O)
     private fun resolveModelInfo(model: WatchModel): ModelInfo = modelMap[model] ?: modelMap.getValue(WatchModel.GENERIC)
+
+    /** The model and protocol a device name resolves to (the pure part of [setNameAndModel]); for tests. */
+    @RequiresApi(Build.VERSION_CODES.O)
+    internal fun resolvedFor(name: String): Pair<WatchModel, WatchProtocol> = resolveModel(name).let { it to resolveModelInfo(it).protocol }
+
+    /** Sets the watch [name] resolves to without the DeviceName event (which needs the main thread); for tests. */
+    @RequiresApi(Build.VERSION_CODES.O)
+    internal fun setModelForTest(name: String) {
+        state = buildState(name)
+    }
+
+    /** The model attributes a device name resolves to; for tests. */
+    @RequiresApi(Build.VERSION_CODES.O)
+    internal fun infoFor(name: String): ModelInfo = resolveModelInfo(resolveModel(name))
+
+    /** Models whose face count differs from their WatchModel block (same protocol, more faces). */
+    private val facesByName: Map<String, Int> =
+        mapOf(
+            // Module 3586 user manual: face 4 is the tide graph (0:00 to 23:30).
+            "GBX-H5600" to 4,
+        )
+
+    /** How many faces [name]'s watch has (faces 1 to the count); 0 when it has no face setting. */
+    @RequiresApi(Build.VERSION_CODES.O)
+    fun faceCountFor(name: String): Int = facesByName[modelNameOf(name)] ?: resolveModelInfo(resolveModel(name)).faceCount
+
+    /** True when the connected watch shows phone notifications: its model has them and [serviceFound] (the characteristic is there). */
+    @RequiresApi(Build.VERSION_CODES.O)
+    fun showsAppNotifications(serviceFound: Boolean): Boolean = serviceFound && hasAppNotifications
+
+    /**
+     * The same with [serviceFound] null while the link's characteristics are not known (a drop and reconnect of an
+     * always-connected DW-H5600): the model decides, and the text waits for the link in the write. "Not discovered yet"
+     * must never read as "this watch cannot show them".
+     */
+    @RequiresApi(Build.VERSION_CODES.O)
+    fun showsAppNotificationsNow(serviceFound: Boolean?): Boolean = (serviceFound ?: true) && hasAppNotifications
+
+    /** Look up whether a watch model is always-connected by device name. */
+    @RequiresApi(Build.VERSION_CODES.O)
+    fun isAlwaysConnected(watchName: String): Boolean {
+        if (watchName.isBlank()) return false
+        val model = resolveModel(watchName)
+        return resolveModelInfo(model).alwaysConnected
+    }
 
     /** Pure: build a complete new State from a device name. */
     @RequiresApi(Build.VERSION_CODES.O)

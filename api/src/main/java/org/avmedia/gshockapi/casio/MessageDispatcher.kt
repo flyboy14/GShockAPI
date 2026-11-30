@@ -11,6 +11,7 @@ import androidx.annotation.RequiresApi
 import org.avmedia.gshockapi.io.AlarmsIO
 import org.avmedia.gshockapi.io.EventsIO
 import org.avmedia.gshockapi.io.ExerciseIO
+import org.avmedia.gshockapi.io.RawSettingIO
 import org.avmedia.gshockapi.io.SettingsIO
 import org.avmedia.gshockapi.io.TimeAdjustmentIO
 import org.avmedia.gshockapi.io.TimeIO

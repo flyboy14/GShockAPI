@@ -14,15 +14,15 @@ import org.avmedia.gshockapi.ble.GShockPairingManager
 import org.avmedia.gshockapi.ble.GetSetMode
 import org.avmedia.gshockapi.casio.MessageDispatcher
 import org.avmedia.gshockapi.io.AppInfoIO
+import org.avmedia.gshockapi.io.AppInfoIOFunctional
 import org.avmedia.gshockapi.io.AppNotificationIO
 import org.avmedia.gshockapi.io.ButtonPressedIO
 import org.avmedia.gshockapi.io.DstForWorldCitiesIO
 import org.avmedia.gshockapi.io.DstWatchStateIO
 import org.avmedia.gshockapi.io.ErrorIO
 import org.avmedia.gshockapi.io.EventsIO
+import org.avmedia.gshockapi.io.H5600SettingsIO
 import org.avmedia.gshockapi.io.IO
-import org.avmedia.gshockapi.io.IO.writeCmd
-import org.avmedia.gshockapi.io.StepCounterIO
 import org.avmedia.gshockapi.io.TimeAdjustmentInfo
 import org.avmedia.gshockapi.io.TimeIO
 import org.avmedia.gshockapi.io.WaitForConnectionIO
@@ -34,7 +34,6 @@ import org.avmedia.gshockapi.model.ExerciseProfile
 import org.avmedia.gshockapi.model.Settings
 import org.avmedia.gshockapi.model.SoundMode
 import org.avmedia.gshockapi.model.WatchFaceItem
-import org.avmedia.gshockapi.io.H5600SettingsIO
 import org.avmedia.gshockapi.io.SettingsIO
 import org.avmedia.gshockapi.model.StepCounterData
 import timber.log.Timber
@@ -128,19 +127,36 @@ class GShockAPI(private val context: Context) : IGShockAPI {
                 null
             }
 
-        if (button == null || button == IO.WatchButton.INVALID) {
-            val message =
-                if (button == null) {
-                    "Timed out waiting for button info from the watch"
-                } else {
-                    "Received invalid button info from the watch"
-                }
-            Timber.e(message)
-            ProgressEvents.onNext("Error", message)
+        val decision =
+            InitCheck.decide(
+                button,
+                org.avmedia.gshockapi.casio.ConnectionSetup.isAutomaticConnect(),
+                kindKnown = org.avmedia.gshockapi.casio.ConnectionSetup.lastKind != null,
+            )
+        decision.log?.let {
+            Timber.w(it)
+            org.avmedia.gshockapi.casio.ConnectionKeepAlive.log(it)
+        }
+        if (!decision.complete && decision.error == null) {
+            // A silent link: release it quietly; the watch advertises again and the next attempt starts.
+            runCatching { disconnect() }
+            ProgressEvents.onNext("ConnectionFailed")
+            return false
+        }
+        if (decision.error != null) {
+            Timber.e(decision.error)
+            ProgressEvents.onNext("Error", decision.error)
             return false
         }
 
         Timber.i("Watch button info received: $button")
+        try {
+            WatchInfo.protocol.onInitialized()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Timber.e(error, "Watch protocol initialization failed")
+        }
         ProgressEvents.onNext("ButtonPressedInfoReceived")
         ProgressEvents.onNext("WatchInitializationCompleted")
         Timber.i("Watch initialization complete event emitted")
@@ -408,7 +424,7 @@ class GShockAPI(private val context: Context) : IGShockAPI {
      * @return hourly and daily history plus the current-day total
      */
     override suspend fun getStepCount(peek: Boolean): StepCounterData {
-        return StepCounterIO.request(peek)
+        return WatchInfo.protocol.getStepCount(peek)
     }
 
     /**
@@ -457,6 +473,10 @@ class GShockAPI(private val context: Context) : IGShockAPI {
      * @param startIndex The starting index in the scratchpad.
      */
     override suspend fun setScratchpadData(data: ByteArray) {
+        if (!WatchInfo.hasScratchpad) {
+            Timber.i("setScratchpadData: ${WatchInfo.model} has no scratchpad; not written")
+            return
+        }
         AppInfoIO.setUserData(data)
     }
 
@@ -466,6 +486,9 @@ class GShockAPI(private val context: Context) : IGShockAPI {
      * @return The retrieved byte array.
      */
     override suspend fun getScratchpadData(): ByteArray {
+        if (!WatchInfo.hasScratchpad) {
+            return ByteArray(AppInfoIOFunctional.BUFFER_SIZE - AppInfoIOFunctional.USER_DATA_START_INDEX)
+        }
         AppInfoIO.request()
         return AppInfoIO.getUserData()
     }
@@ -473,10 +496,11 @@ class GShockAPI(private val context: Context) : IGShockAPI {
     /**
      * Checks if the scratchpad data was reset since the last read.
      *
-     * @return true if scratchpad was reset.
+     * @return true if scratchpad was reset, or if the watch has no scratchpad, so there is
+     * no stored data to decode and defaults should be used.
      */
     override fun isScratchpadReset(): Boolean {
-        return AppInfoIO.wasScratchpadReset
+        return !WatchInfo.hasScratchpad || AppInfoIO.wasScratchpadReset
     }
 
     /**
@@ -570,6 +594,10 @@ class GShockAPI(private val context: Context) : IGShockAPI {
      * @param ArrayList<[Event]>
      */
     override fun setEvents(events: ArrayList<Event>) {
+        if (!WatchInfo.hasReminders) {
+            Timber.i("setEvents: ${WatchInfo.model} has no reminders; not written")
+            return
+        }
         EventsIO.set(events)
     }
 
@@ -579,6 +607,7 @@ class GShockAPI(private val context: Context) : IGShockAPI {
      * @param none
      */
     override fun clearEvents() {
+        if (!WatchInfo.hasReminders) return
         EventsIO.clearAll()
     }
 
@@ -644,9 +673,22 @@ class GShockAPI(private val context: Context) : IGShockAPI {
      * @see AppNotification for notification object structure
      * @see NotificationType for supported notification types */
     override fun sendAppNotification(notification: AppNotification) {
+        // One write (packet kept within AppNotificationIO.MAX_PACKET), in order with the other writes.
+        // Upstream's NotificationSender (chunks, gate) is wired to H5600Protocol, which this fork does not use.
         val encodedBuffer = AppNotificationIO.encodeNotificationPacket(notification)
+        IO.writeCmd(GetSetMode.NOTIFY, AppNotificationIO.xorEncodeBuffer(encodedBuffer))
+    }
+
+    override suspend fun sendAppNotificationAndWait(notification: AppNotification): org.avmedia.gshockapi.casio.NotificationSender.Outcome =
+        queueAppNotification(notification).await()
+
+    private fun queueAppNotification(
+        notification: AppNotification,
+    ): kotlinx.coroutines.Deferred<org.avmedia.gshockapi.casio.NotificationSender.Outcome> {
+        val encodedBuffer = AppNotificationIO.encodeNotificationPacket(NotificationIds.assign(notification))
         val encryptedBuffer = AppNotificationIO.xorEncodeBuffer(encodedBuffer)
-        writeCmd(GetSetMode.NOTIFY, encryptedBuffer)
+        org.avmedia.gshockapi.casio.NotificationSender.spacingMs = if (WatchInfo.protocol === org.avmedia.gshockapi.protocols.H5600Protocol) 2_000L else 500L
+        return org.avmedia.gshockapi.casio.NotificationSender.send(encryptedBuffer)
     }
 
     /**
@@ -654,7 +696,7 @@ class GShockAPI(private val context: Context) : IGShockAPI {
      *
      * @return true if the notification service is supported.
      */
-    override fun supportsAppNotifications(): Boolean = Connection.isServiceSupported(GetSetMode.NOTIFY)
+    override fun supportsAppNotifications(): Boolean = WatchInfo.showsAppNotificationsNow(Connection.serviceFound(GetSetMode.NOTIFY))
 
     /**
      * Set settings to the watch. Populate a [Settings] and call this function. Example:

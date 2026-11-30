@@ -18,13 +18,35 @@ import org.avmedia.gshockapi.DeviceInfo
 import org.avmedia.gshockapi.ProgressEvents
 import org.avmedia.gshockapi.WatchInfo
 import org.avmedia.gshockapi.casio.MessageDispatcher
+import org.avmedia.gshockapi.casio.WatchLink
+import org.avmedia.gshockapi.casio.WatchTransport
+import org.avmedia.gshockapi.io.ButtonPressedIO
 import timber.log.Timber
 
 object Connection {
+    /** The queue's way to the radio: the write result of the current manager, false when there is none. */
+    private val ManagerTransport =
+        WatchTransport { channel, frame ->
+            val manager = bleManager
+            if (manager == null) {
+                ProgressEvents.onNext("ApiError", "Connection manager is not initialized")
+                false
+            } else {
+                manager.writeChecked(channel.handle, frame)
+            }
+        }
+
+    init {
+        WatchLink.setTransport(ManagerTransport)
+    }
+
     @Volatile
     private var bleManager: IGShockManager? = null
     private lateinit var appContext: Context
     private val scope = CoroutineScope(Dispatchers.IO)
+
+    /** Kept across manager re-creation: a fresh manager would otherwise drop every notification, `49 00` included. */
+    @Volatile private var lastDataCallback: IDataReceived? = null
 
     fun isInitialized(): Boolean = bleManager != null
 
@@ -35,7 +57,7 @@ object Connection {
         }
 
         if (bleManager == null) {
-            bleManager = IGShockManager(appContext)
+            bleManager = IGShockManager(appContext).also { it.setDataCallback(lastDataCallback) }
             Timber.i("Created BLE manager for connection lifecycle")
         }
     }
@@ -44,7 +66,10 @@ object Connection {
         bleManager ?: synchronized(this) {
             bleManager ?: run {
                 check(::appContext.isInitialized) { "Connection.init(context) must be called first" }
-                IGShockManager(appContext).also { bleManager = it }
+                IGShockManager(appContext).also {
+                    it.setDataCallback(lastDataCallback)
+                    bleManager = it
+                }
             }
         }
 
@@ -54,11 +79,13 @@ object Connection {
                 bleManager.also { bleManager = null }
             }
         if (manager != null) Timber.i("Releasing BLE manager; next connection will create a fresh manager")
+        WatchLink.queue.clear("The link to the watch was closed.")
         manager?.release()
     }
 
     private suspend fun connectToDevice(device: BluetoothDevice): ConnectionResult =
         try {
+            ButtonPressedIO.resetConnectionKind()
             requireBleManager().connect(device) { name, address ->
                 WatchInfo.setNameAndModel(name.trimEnd('\u0000'))
                 WatchInfo.setAddress(address)
@@ -126,7 +153,11 @@ object Connection {
         MessageDispatcher.sendToWatch(message)
     }
 
+    /** The handler now installed, so a temporary one can be replaced and the same instance put back. */
+    fun getDataCallback(): IDataReceived? = requireBleManager().currentDataCallback()
+
     fun setDataCallback(dataCallback: IDataReceived) {
+        lastDataCallback = dataCallback
         requireBleManager().setDataCallback(dataCallback)
     }
 
@@ -135,7 +166,11 @@ object Connection {
      * own coroutine on Dispatchers.IO (several threads), so two writes made back to back could
      * reach the BLE queue swapped. On the DW-H5600 the time (0x09) then sometimes arrived before
      * the home location (0x24) and the watch showed sunrise/sunset as dashes until the next time
-     * write (seen 2026-11-30 15:11:48: `09` logged before `24`, dashes at once).
+     * write (seen 2026-11-30 15:11:48: `09` logged before `24`, dashes at once). The manager's
+     * write returns when Android reports the write done, so the next one starts after it.
+     * Upstream's [WatchLink] queue (one request at a time, reads wait for their answer, command
+     * table) serves [writeInOrder] and the transfers that use it; plain writes stay on this channel
+     * (tested live with the alarm/snooze scheduler).
      */
     private val writes = Channel<Pair<GetSetMode, ByteArray>>(Channel.UNLIMITED)
 
@@ -164,7 +199,29 @@ object Connection {
         writes.trySend(handle to data)
     }
 
+    /**
+     * Writes in call order. Unlike [write], which hands the frame to the queue and returns,
+     * this returns only once the write has completed, so consecutive calls from one coroutine
+     * reach the watch in the same order, each after the previous one.
+     *
+     * @return true if the write succeeded, false if it failed or could not be sent.
+     */
+    suspend fun writeInOrder(
+        handle: GetSetMode,
+        data: ByteArray,
+    ): Boolean = WatchLink.writeChecked(handle, data)
+
     fun isServiceSupported(handle: GetSetMode): Boolean = bleManager?.isServiceSupported(handle) == true
+
+    /**
+     * Whether this link lists the characteristic for [handle]: null while it is not known (no link yet, or between a drop
+     * and the next service discovery of an always-connected watch), so a caller does not take "not discovered yet" for
+     * "this watch has none".
+     */
+    fun serviceFound(handle: GetSetMode): Boolean? {
+        val m = bleManager ?: return null
+        return if (m.servicesKnown()) m.isServiceSupported(handle) else null
+    }
 
     fun startConnection(
         context: Context,

@@ -27,6 +27,7 @@ import org.avmedia.gshockapi.io.WatchNameIO
 import org.avmedia.gshockapi.io.WorldCitiesIO
 import org.avmedia.gshockapi.model.Alarm
 import org.avmedia.gshockapi.model.Settings
+import org.avmedia.gshockapi.model.StepCounterData
 
 @RequiresApi(Build.VERSION_CODES.O)
 interface WatchProtocol {
@@ -56,6 +57,7 @@ interface WatchProtocol {
                 CasioConstants.CHARACTERISTICS.GW_BX5600_SP_DATA_HEADER_03.code to GwBx5600TimeIO::onReceivedStep2,
                 CasioConstants.CHARACTERISTICS.GW_BX5600_SP_DATA_HEADER_05.code to GwBx5600TimeIO::onReceivedStep1,
                 CasioConstants.CHARACTERISTICS.GW_BX5600_SP_DATA_HEADER_06.code to GwBx5600TimeIO::onReceivedStep3,
+                // DW-H5600 settings packets: each reply arrives under its packet's first byte
                 H5600SettingsIO.SOUND_MODE_CODE to RawSettingIO::onReceived,
                 H5600SettingsIO.WATCH_FACE_CODE to RawSettingIO::onReceived,
                 H5600SettingsIO.TIME_MANAGER_CODE to RawSettingIO::onReceived,
@@ -68,6 +70,13 @@ interface WatchProtocol {
             )
 
     fun extractKey(data: String): Int?
+
+    /**
+     * Called once per connection, after the connection kind (0x10) is known and before
+     * initialization completes. Watches that need extra steps on some connections, such
+     * as pairing, override it. Default: nothing.
+     */
+    suspend fun onInitialized() = Unit
 
     fun unwrapPayload(
         data: String,
@@ -110,4 +119,6 @@ interface WatchProtocol {
     suspend fun getBasicSettings(): Settings
 
     suspend fun getTimeAdjustment(): TimeAdjustmentInfo
+
+    suspend fun getStepCount(peek: Boolean): StepCounterData
 }

@@ -61,11 +61,20 @@ object CachedIO {
     ): T =
         when {
             state.cacheOff ->
-                compute(key).also { value -> store(key, value) }
+                gatedCompute(key, compute).also { value -> store(key, value) }
 
             else ->
-                state.cache[key.uppercase()]?.let { it as T } ?: compute(key).also { value -> store(key, value) }
+                state.cache[key.uppercase()]?.let { it as T } ?: gatedCompute(key, compute).also { value -> store(key, value) }
         }
+
+    /** A read from the watch never goes out while a transfer runs (else `0x11` goes out every 4 to 5 s during a workout read). */
+    private suspend fun <T : Any> gatedCompute(
+        key: String,
+        compute: suspend (String) -> T,
+    ): T {
+        org.avmedia.gshockapi.io.WatchExchange.awaitNoTransfer()
+        return org.avmedia.gshockapi.io.WatchExchange.settingsExchange { compute(key) }
+    }
 
     fun set(
         key: String,

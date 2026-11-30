@@ -6,13 +6,17 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withTimeoutOrNull
 import no.nordicsemi.android.ble.BleManager
 import no.nordicsemi.android.ble.observer.ConnectionObserver
 import org.avmedia.gshockapi.ProgressEvents
 import org.avmedia.gshockapi.casio.CasioConstants
+import org.avmedia.gshockapi.casio.CommandTable
+import org.avmedia.gshockapi.casio.WatchChannel
 import timber.log.Timber
 import java.util.UUID
 
@@ -57,6 +61,9 @@ interface GShock {
 
     fun setDataCallback(dataCallback: IDataReceived?)
 
+    /** The handler now installed (null when none). */
+    fun currentDataCallback(): IDataReceived?
+
     fun enableNotifications()
 
     var connectionState: ConnectionState
@@ -66,7 +73,25 @@ interface GShock {
         data: ByteArray,
     )
 
+    /** Like [write], and true only when Android reported the write done (the write result, for a write with response). */
+    suspend fun writeChecked(
+        handle: GetSetMode,
+        data: ByteArray,
+    ): Boolean
+
+    /**
+     * Like [write], but returns only once the write has completed: true if it succeeded,
+     * false if it failed or could not be sent.
+     */
+    suspend fun writeAndWait(
+        handle: GetSetMode,
+        data: ByteArray,
+    ): Boolean = writeChecked(handle, data)
+
     fun isServiceSupported(handle: GetSetMode): Boolean
+
+    /** True once this link's characteristics are discovered; false while the link is away (between a drop and the next discovery). */
+    fun servicesKnown(): Boolean = true
 }
 
 class IGShockManager(
@@ -83,8 +108,6 @@ private class GShockManagerImpl(
     private var writeCharacteristicHolderConvoy: BluetoothGattCharacteristic? = null
     private var writeCharacteristicHolderSPRequest: BluetoothGattCharacteristic? = null
     private var writeCharacteristicHolderSPData: BluetoothGattCharacteristic? = null
-
-    private val subscribedCharacteristics = mutableSetOf<UUID>()
 
     var dataReceivedCallback: IDataReceived? = null
     private lateinit var device: BluetoothDevice
@@ -124,15 +147,16 @@ private class GShockManagerImpl(
             Timber.i("UUID: $key, Properties: ${propsToString(info.properties)}")
         }
 
+        // A new link: notifications must be enabled again (the descriptors are per connection).
+        org.avmedia.gshockapi.casio.NotificationSubscriptions.beginDiscovery()
+
         // Subscribe to notifications on every characteristic that supports them.
         // Mirrors the Python subscribe-all approach — no per-model whitelists needed.
         gatt.services.forEach { service ->
             service.characteristics.forEach { char ->
                 val hasNotify = char.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
                 val hasIndicate = char.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
-                if ((hasNotify || hasIndicate) && !subscribedCharacteristics.contains(char.uuid)) {
-                    subscribedCharacteristics.add(char.uuid)
-
+                if ((hasNotify || hasIndicate) && org.avmedia.gshockapi.casio.NotificationSubscriptions.claim(char.uuid)) {
                     setNotificationCallback(char).with { _, data ->
                         val bytes = data.value
                         if (bytes != null && RawNotifications.listener?.invoke(char.uuid, bytes) == true) {
@@ -143,7 +167,9 @@ private class GShockManagerImpl(
                                 String.format("%02X", it)
                             }
                         Timber.d("Notification from ${char.uuid}: $hexData")
-                        dataReceivedCallback?.dataReceived(hexData)
+                        org.avmedia.gshockapi.casio.NotificationSubscriptions.logNotification(char.uuid, hexData)
+                        org.avmedia.gshockapi.casio.WatchLink.onNotification(char.uuid, hexData)
+                        org.avmedia.gshockapi.casio.WatchLink.withSource(char.uuid) { dataReceivedCallback?.dataReceived(hexData) }
                     }
                     enableNotifications(char)
                         .fail { _, status ->
@@ -166,6 +192,7 @@ private class GShockManagerImpl(
         onConnected: OnConnectedType,
     ) {
         this.onConnected = onConnected
+        org.avmedia.gshockapi.casio.ConnectionSetup.reset()
 
         connect(device)
             .retry(3, 100)
@@ -197,8 +224,9 @@ private class GShockManagerImpl(
         writeCharacteristicHolderConvoy = null
         writeCharacteristicHolderSPRequest = null
         writeCharacteristicHolderSPData = null
+        writeCharacteristicHolderConvoy = null
         characteristicUUIDs.clear()
-        subscribedCharacteristics.clear()
+        org.avmedia.gshockapi.casio.NotificationSubscriptions.clear()
 
         if (isReady) {
             disconnect().enqueue()
@@ -208,6 +236,8 @@ private class GShockManagerImpl(
     override fun setDataCallback(dataCallback: IDataReceived?) {
         dataReceivedCallback = dataCallback
     }
+
+    override fun currentDataCallback(): IDataReceived? = dataReceivedCallback
 
     override fun enableNotifications() {
         // No-op: notifications are now enabled for all notifiable characteristics
@@ -226,6 +256,7 @@ private class GShockManagerImpl(
             Timber.i("$device onDeviceConnected — waiting for service discovery")
             ProgressEvents.onNext("ConnectionStarted")
             connectionState = ConnectionState.CONNECTING
+            org.avmedia.gshockapi.casio.ConnectionSetup.reset()
         }
 
         override fun onDeviceFailedToConnect(
@@ -273,6 +304,9 @@ private class GShockManagerImpl(
             reason: Int,
         ) {
             ProgressEvents.onNext("Disconnect", device)
+            org.avmedia.gshockapi.casio.ConnectionSetup.onLinkLost()
+            // A LifeLog read in progress ends with the link (it must not run its setup on the next one).
+            org.avmedia.gshockapi.io.H5600HealthIO.onLinkLost()
 
             Timber.d("Device disconnected with reason: $reason")
             when (reason) {
@@ -295,6 +329,7 @@ private class GShockManagerImpl(
             writeCharacteristicHolderNotifications = null
             writeCharacteristicHolderSPRequest = null
             writeCharacteristicHolderSPData = null
+            writeCharacteristicHolderConvoy = null
             characteristicUUIDs.clear()
 
             System.gc()
@@ -336,6 +371,12 @@ private class GShockManagerImpl(
                 writeCharacteristicHolderSPData =
                     getCharacteristic(
                         CasioConstants.CASIO_GET_CONFIGURATION_CHARACTERISTIC_UUID,
+                    )
+            }
+            if (findCharacteristic(gatt, CasioConstants.CASIO_CONVOY_CHARACTERISTIC_UUID)) {
+                writeCharacteristicHolderConvoy =
+                    getCharacteristic(
+                        CasioConstants.CASIO_CONVOY_CHARACTERISTIC_UUID,
                     )
             }
             Timber.i("isRequiredServiceSupported returning true")
@@ -421,6 +462,8 @@ private class GShockManagerImpl(
     └─ Characteristic: 26eb002f-b012-49a8-b1f8-394fb2032b0f (WRITE | NOTIFY)            handle 0x0019  SP_DATA
      */
 
+    override fun servicesKnown(): Boolean = characteristicUUIDs.isNotEmpty()
+
     override fun isServiceSupported(handle: GetSetMode): Boolean {
         val uuid =
             when (handle) {
@@ -430,7 +473,7 @@ private class GShockManagerImpl(
                 GetSetMode.DATA_REQUEST -> CasioConstants.CASIO_DATA_REQUEST_CHARACTERISTIC_UUID
                 GetSetMode.SP_REQUEST -> CasioConstants.CASIO_SET_CONFIGURATION_CHARACTERISTIC_UUID
                 GetSetMode.SP_DATA -> CasioConstants.CASIO_GET_CONFIGURATION_CHARACTERISTIC_UUID
-                GetSetMode.CONVOY -> java.util.UUID.fromString("26eb0024-b012-49a8-b1f8-394fb2032b0f")
+                GetSetMode.CONVOY -> CasioConstants.CASIO_CONVOY_CHARACTERISTIC_UUID
             }
         return characteristicUUIDs.containsKey(uuid.toString())
     }
@@ -439,15 +482,24 @@ private class GShockManagerImpl(
         handle: GetSetMode,
         data: ByteArray,
     ) {
-        if (characteristicUUIDs.isEmpty()) {
-            ProgressEvents.onNext("ApiError", "Not connected to watch")
-            disconnect()
-            return
+        writeChecked(handle, data)
+    }
+
+    override suspend fun writeChecked(
+        handle: GetSetMode,
+        data: ByteArray,
+    ): Boolean {
+        // The link is away (an always-connected watch drops by design): wait for it, else fail plainly.
+        if (characteristicUUIDs.isEmpty() &&
+            !ReconnectWait.awaitLink({ characteristicUUIDs.isNotEmpty() && writeCharacteristicHolder != null })
+        ) {
+            ProgressEvents.onNext("ApiError", ReconnectWait.NOT_CONNECTED_MESSAGE)
+            return false
         }
 
         if (!isServiceSupported(handle)) {
             Timber.e("${handle.name.lowercase()} feature not supported")
-            return
+            return false
         }
 
         val characteristic =
@@ -461,13 +513,12 @@ private class GShockManagerImpl(
                 GetSetMode.CONVOY -> writeCharacteristicHolderConvoy
             }
 
+        // The write type comes from the command table: request and notification text without response, settings with response.
         val writeType =
-            if (handle == GetSetMode.GET || handle == GetSetMode.NOTIFY || handle == GetSetMode.SP_REQUEST ||
-                handle == GetSetMode.CONVOY
-            ) {
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            } else {
+            if (WatchChannel.of(handle).withResponse) {
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            } else {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             }
 
         val isStartupRead = handle == GetSetMode.GET && data.firstOrNull()?.toInt()?.and(0xFF) in setOf(0x10, 0x22)
@@ -482,18 +533,26 @@ private class GShockManagerImpl(
             if (handle == GetSetMode.NOTIFY) "[${data.size} bytes]" else requestHex.take(120),
         )
 
-        try {
-            val request = writeCharacteristic(characteristic, data, writeType)
-            if (isStartupRead) {
-                request
-                    .done { Timber.i("Startup read write completed: request=0x$requestHex") }
-                    .fail { _, status -> Timber.e("Startup read write failed: request=0x$requestHex status=$status") }
-            }
-            request.enqueue()
+        return try {
+            val finished = CompletableDeferred<Boolean>()
+            writeCharacteristic(characteristic, data, writeType)
+                .done {
+                    if (isStartupRead) Timber.i("Startup read write completed: request=0x$requestHex")
+                    finished.complete(true)
+                }
+                .fail { _, status ->
+                    Timber.e("Write failed: request=0x$requestHex status=$status")
+                    finished.complete(false)
+                }
+                .invalid { finished.complete(false) }
+                .enqueue()
+            withTimeoutOrNull(CommandTable.REQUEST_TIMEOUT_MS) { finished.await() }
+                ?: false.also { Timber.w("No write result within ${CommandTable.REQUEST_TIMEOUT_MS} ms: request=0x$requestHex") }
         } catch (e: Exception) {
             Timber.e(e, "Error writing to characteristic ${characteristic?.uuid}")
             ProgressEvents.onNext("ApiError", "Failed to write data: ${e.message}")
             disconnect()
+            false
         }
     }
 }
