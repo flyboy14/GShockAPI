@@ -1,5 +1,6 @@
 package org.avmedia.gshockapi.casio
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -47,6 +48,8 @@ class WatchQueue(
         val answer = CompletableDeferred<ByteArray>()
     }
 
+    private class QueueCleared(reason: String) : IllegalStateException(reason)
+
     private val items = Channel<Item>(Channel.UNLIMITED)
     private val lock = Any()
     private var waiting: Waiting? = null
@@ -67,7 +70,7 @@ class WatchQueue(
 
     /** Fails everything that waits (a link that is gone). */
     fun clear(reason: String) {
-        synchronized(lock) { waiting?.answer?.complete(byteArrayOf(0xFF.toByte())) }
+        synchronized(lock) { waiting?.answer?.completeExceptionally(QueueCleared(reason)) }
         while (true) {
             val item = items.tryReceive().getOrNull() ?: break
             item.done.complete(Outcome.failed(reason))
@@ -139,14 +142,18 @@ class WatchQueue(
             val ok = transport.write(channel, verdict.frame)
             return if (ok) Outcome(true) else Outcome.failed("The write to the watch failed.")
         }
+
         val w = Waiting(verdict.frame)
         synchronized(lock) { waiting = w }
         try {
             if (!transport.write(channel, verdict.frame)) return Outcome.failed("The read request could not be sent.")
             val limit = verdict.spec?.timeoutMs ?: readTimeoutMs
             val answer =
-                withTimeoutOrNull(minOf(limit, readTimeoutMs)) { w.answer.await() }
-                    ?: return Outcome.failed("The watch did not answer within ${readTimeoutMs / 1000} s.")
+                try {
+                    withTimeoutOrNull(minOf(limit, readTimeoutMs)) { w.answer.await() }
+                } catch (e: QueueCleared) {
+                    return Outcome.failed(e.message ?: "The link to the watch was closed.")
+                } ?: return Outcome.failed("The watch did not answer within ${readTimeoutMs / 1000} s.")
             if (answer[0] == 0xFF.toByte()) {
                 val status = answer.getOrNull(1)?.let { "%02X".format(it) } ?: "none"
                 return Outcome.failed("The watch refused the read (status $status).")

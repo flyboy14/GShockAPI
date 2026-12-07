@@ -36,8 +36,22 @@ object RawSettingIO {
     internal var retryBaseDelayMs = 400L
     internal var sendRequest: (Int) -> Unit = { code -> IO.writeCmd(GetSetMode.GET, byteArrayOf(code.toByte())) }
     internal var sendPacket: (IntArray) -> Unit = { packet -> IO.writeCmd(GetSetMode.SET, Utils.byteArrayOfIntArray(packet)) }
+    internal var sendRequestBytes: (ByteArray) -> Unit = { bytes -> IO.writeCmd(GetSetMode.GET, bytes) }
+    internal var sendChecked: suspend (ByteArray) -> Boolean = { bytes -> IO.writeChecked(GetSetMode.SET, bytes) }
+
+    /** The watch answers a settings read within 10 s. */
+    const val READ_TIMEOUT_MS = 10_000L
+
+    // The BLE write callback can precede the watch applying the setting; allow it to settle before read-back.
+    internal var settleMs = 1_000L
+
+    /** The result of [read]: the [frame] (code first), or the plain-words [failure]. */
+    class Reply(val frame: ByteArray?, val failure: String?)
 
     private val pending = mutableMapOf<Int, CompletableDeferred<IntArray>>()
+
+    /** Filters of [read] requests (multi-byte requests such as `54 00 01 40 00`), by code; guarded by [pending]. */
+    private val accepts = mutableMapOf<Int, (IntArray) -> Boolean>()
     private val locks = ConcurrentHashMap<Int, Mutex>()
 
     private class Rejected(code: Int) : IllegalStateException("watch rejected 0x%02X (busy?)".format(code))
@@ -54,7 +68,7 @@ object RawSettingIO {
         for (attempt in 0 until tries) {
             val (deferred, isNew) = synchronized(pending) {
                 pending[code]?.takeIf { it.isActive }?.let { it to false }
-                    ?: CompletableDeferred<IntArray>().also { pending[code] = it }.let { it to true }
+                    ?: CompletableDeferred<IntArray>().also { pending[code] = it; accepts.remove(code) }.let { it to true }
             }
             if (isNew) sendRequest(code)
             try {
@@ -88,6 +102,57 @@ object RawSettingIO {
             before
         }
 
+    /**
+     * One settings read with its own request bytes: sends [request], waits up to [timeoutMs] and returns the first
+     * answer that begins with the code and that [accept] takes. Not retried; a refusal or a timeout is a [Reply.failure].
+     * Takes no per-code lock (callers such as [ActivityItemCodecs] read while holding [withLock]).
+     */
+    suspend fun read(
+        request: ByteArray,
+        timeoutMs: Long = READ_TIMEOUT_MS,
+        accept: (ByteArray) -> Boolean = { true },
+    ): Reply {
+        val code = request[0].toInt() and 0xFF
+        val deferred = CompletableDeferred<IntArray>()
+        synchronized(pending) {
+            pending[code]?.takeIf { it.isActive }?.completeExceptionally(NoAnswer(code))
+            pending[code] = deferred
+            accepts[code] = { it.size > 1 && accept(Utils.byteArrayOfIntArray(it)) }
+        }
+        Timber.i("RawSettingIO read: ${request.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }}")
+        sendRequestBytes(request)
+        return try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?.let { Reply(Utils.byteArrayOfIntArray(it), null) }
+                ?: Reply(null, "The watch did not answer within ${timeoutMs / 1000} s.")
+        } catch (e: Rejected) {
+            Reply(null, "The watch refused the request.")
+        } catch (e: NoAnswer) {
+            Reply(null, "The watch did not answer.")
+        } finally {
+            synchronized(pending) {
+                if (pending[code] === deferred) {
+                    pending.remove(code)
+                    accepts.remove(code)
+                }
+            }
+        }
+    }
+
+    /** The answer to the one-byte request of [code] as frame bytes (code first), or null. */
+    suspend fun readFrame(code: Int): ByteArray? = read(byteArrayOf(code.toByte())).frame
+
+    /** A checked writer (read, change only touched bytes, write with a write result, read back); [read] defaults to [readFrame]. */
+    fun safeWriter(read: suspend (Int) -> ByteArray? = ::readFrame): SafeSettingWrite =
+        SafeSettingWrite(
+            read = read,
+            write = { frame ->
+                Timber.i("RawSettingIO write: ${frame.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }}")
+                if (!sendChecked(frame)) throw WriteNotConfirmed("no write result")
+            },
+            settle = { delay(settleMs) },
+        )
+
     /** Runs [block] holding the same per-code lock as [modify] (for packets read through another IO). */
     suspend fun <T> withLock(code: Int, block: suspend () -> T): T = lock(code).withLock { block() }
 
@@ -100,13 +165,13 @@ object RawSettingIO {
     }
 
     private fun discard(code: Int, deferred: CompletableDeferred<IntArray>, cause: Throwable) {
-        synchronized(pending) { if (pending[code] === deferred) pending.remove(code) }
+        synchronized(pending) { if (pending[code] === deferred) { pending.remove(code); accepts.remove(code) } }
         deferred.completeExceptionally(NoAnswer(code)) // readers that joined it retry on their own
     }
 
     /** The watch answered `FF 81 <code>` (rejected): fail the pending read for that code now. */
     fun onRejected(code: Int) {
-        synchronized(pending) { pending.remove(code) }?.completeExceptionally(Rejected(code))
+        synchronized(pending) { accepts.remove(code); pending.remove(code) }?.completeExceptionally(Rejected(code))
     }
 
     /** Handler registered in WatchProtocol.dataReceivedHandlers for each supported code. */
@@ -114,6 +179,10 @@ object RawSettingIO {
         val ints = runCatching { Utils.toIntArray(data).toIntArray() }.getOrNull() ?: return
         if (ints.isEmpty()) return
         Timber.i("RawSettingIO received: ${ints.toHex()}")
-        synchronized(pending) { pending.remove(ints[0]) }?.complete(ints)
+        synchronized(pending) {
+            if (pending[ints[0]] == null || accepts[ints[0]]?.invoke(ints) == false) return
+            accepts.remove(ints[0])
+            pending.remove(ints[0])
+        }?.complete(ints)
     }
 }

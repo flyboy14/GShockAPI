@@ -1,5 +1,9 @@
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.avmedia.gshockapi.utils.Utils
+import timber.log.Timber
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 // ============================================================================
 // Pure Functional Core: Cache Key Generation
@@ -25,47 +29,49 @@ object CachedIOFunctional {
     fun createKey(data: String): String =
         Utils.toCompactString(data)
             .let { shortStr ->
-                val startOfData = shortStr.substring(0, 2).uppercase(Locale.getDefault())
+                val startOfData = shortStr.substring(0, 2).uppercase(Locale.ROOT)
                 val keyLength = if (startOfData in arrayOf("1D", "1E", "1F", "30", "31")) 4 else 2
-                shortStr.substring(0, keyLength).uppercase(Locale.getDefault())
+                shortStr.substring(0, keyLength).uppercase(Locale.ROOT)
             }
 }
 
 object CachedIO {
     private data class State(
         val cache: Map<String, Any?> = emptyMap(),
-        val cacheOff: Boolean = false,
     )
 
-    // Read from coroutines and the BLE thread: every update is a locked read-copy-write.
     @Volatile
     private var state = State()
-    private val lock = Any()
+    private val requestLocks = ConcurrentHashMap<String, Mutex>()
 
-    private fun store(key: String, value: Any?) = synchronized(lock) {
-        state = state.copy(cache = state.cache + (key.uppercase() to value))
+    /**
+     * Every change of the cache goes through here: it is written from several coroutines at once (settings reads, a
+     * LifeLog result, a connection that clears it), and a plain read-copy-write of [state] loses entries.
+     */
+    private fun update(transform: (State) -> State) {
+        synchronized(this) { state = transform(state) }
     }
 
-    fun clearCache() = synchronized(lock) {
-        state = state.copy(cache = emptyMap())
+    fun clearCache() {
+        update { it.copy(cache = emptyMap()) }
     }
 
-    fun remove(key: String) = synchronized(lock) {
-        state = state.copy(cache = state.cache - key.uppercase())
+    fun remove(key: String) {
+        update { it.copy(cache = it.cache - key.uppercase(Locale.ROOT)) }
     }
 
     @Suppress("UNCHECKED_CAST")
     suspend fun <T : Any> request(
         key: String,
         compute: suspend (String) -> T,
-    ): T =
-        when {
-            state.cacheOff ->
-                gatedCompute(key, compute).also { value -> store(key, value) }
-
-            else ->
-                state.cache[key.uppercase()]?.let { it as T } ?: gatedCompute(key, compute).also { value -> store(key, value) }
+    ): T {
+        val normalizedKey = key.uppercase(Locale.ROOT)
+        return requestLocks.computeIfAbsent(normalizedKey) { Mutex() }.withLock {
+            val cached = state.cache[normalizedKey]
+            Timber.i("---> Cache ht for $normalizedKey is $cached")
+            cached?.let { it as T } ?: gatedCompute(key, compute).also { value -> put(normalizedKey, value) }
         }
+    }
 
     /** A read from the watch never goes out while a transfer runs (else `0x11` goes out every 4 to 5 s during a workout read). */
     private suspend fun <T : Any> gatedCompute(
@@ -87,11 +93,17 @@ object CachedIO {
     fun put(
         key: String,
         value: Any,
-    ) = store(key, value)
+    ) {
+        update { it.copy(cache = it.cache + (key.uppercase(Locale.ROOT) to value)) }
+    }
+
+    /** The cached value, or null when there is none (a new connection clears the cache). */
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> getOrNull(key: String): T? = state.cache[key.uppercase(Locale.ROOT)] as T?
 
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> get(key: String): T =
-        state.cache[key.uppercase()]?.let { it as T }
+        state.cache[key.uppercase(Locale.ROOT)]?.let { it as T }
             ?: throw IllegalStateException("Key $key not found in cache")
 
     fun createKey(data: String): String = CachedIOFunctional.createKey(data)

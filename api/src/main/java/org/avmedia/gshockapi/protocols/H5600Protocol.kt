@@ -53,6 +53,10 @@ object H5600Protocol : StandardProtocol() {
                     CasioConstants.CHARACTERISTICS.CASIO_ACTIVITY_RECORD.code +
                     mapOf(
                         // 0x13 stays with SettingsIO (the base map): this fork reads the basic settings there.
+                        // Per-activity workout settings (ActivityItemCodecs.kt): answers go to RawSettingIO.read.
+                        org.avmedia.gshockapi.io.ActivityItemCodec.CODE to RawSettingIO::onReceived,
+                        org.avmedia.gshockapi.io.TrainingAlertCodec.CODE to RawSettingIO::onReceived,
+                        org.avmedia.gshockapi.io.RunMeasurementCodec.CODE to RawSettingIO::onReceived,
                         ConnectionKeepAlive.CHECK to ConnectionKeepAlive::onCheck,
                         ConnectionKeepAlive.SETUP to ConnectionKeepAlive::onSetup,
                         0x3D to NotificationGate::onManager,

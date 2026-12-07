@@ -97,6 +97,9 @@ data object WatchInfo {
     val hasPowerSavingMode: Boolean
         @RequiresApi(Build.VERSION_CODES.O)
         get() = getState().info.hasPowerSavingMode
+    val hasDoNotDisturb: Boolean
+        @RequiresApi(Build.VERSION_CODES.O)
+        get() = getState().info.hasDoNotDisturb
     val chimeInSettings: Boolean
         @RequiresApi(Build.VERSION_CODES.O)
         get() = getState().info.chimeInSettings
@@ -231,6 +234,7 @@ data object WatchInfo {
         val alwaysConnected: Boolean = false,
         val findButtonUserDefined: Boolean = false,
         val hasPowerSavingMode: Boolean = true,
+        val hasDoNotDisturb: Boolean = false,
         val chimeInSettings: Boolean = false,
         val vibrate: Boolean = false,
         val hasHealthFunctions: Boolean = false,
@@ -400,6 +404,7 @@ data object WatchInfo {
                 hasAutoLight = true, hasReminders = false,
                 vibrate = true, chimeInSettings = true,
                 findButtonUserDefined = true,
+                hasPowerSavingMode = false,
                 shortLightDuration = "1.5s", longLightDuration = "5s",
                 // 0x28 byte 1 is a 0..5 level on the DW-H5600 (5 = full, confirmed by the user's watch).
                 hasBatteryLevel = true, batteryLevelLowerLimit = 0, batteryLevelUpperLimit = 5,
@@ -445,6 +450,7 @@ data object WatchInfo {
                 alwaysConnected = true,
                 findButtonUserDefined = true,
                 hasPowerSavingMode = false,
+                hasDoNotDisturb = true,
             ),
             ModelInfo(
                 // Oceanus analog, single button (A). Supports pairing, time sync (following the
@@ -541,6 +547,7 @@ data object WatchInfo {
             // Module 3554: GPR-H1000
             put("GPR-H1000", WatchModel.GPR)
             // Module 3565: ABL-100WE
+            put("ABL-100", WatchModel.ABL_100)
             put("ABL-100WE", WatchModel.ABL_100)
             // Module 3568: GBD-300
             put("GBD-300", WatchModel.GBD)
@@ -646,16 +653,17 @@ data object WatchInfo {
             put("ECB-500", WatchModel.ECB)
             put("ECB-20", WatchModel.ECB)
             put("ECB-30", WatchModel.ECB)
+            put("ECB-30D", WatchModel.ECB)
             put("ECB-40", WatchModel.ECB)
             put("ECB-S100", WatchModel.ECB)
             // Module 5638: ECB-2000
-            put("ECB-2000", WatchModel.ECB)
+            put("ECB-2000", WatchModel.GENERIC)
             // Module 5708: ECB-2300
-            put("ECB-2300", WatchModel.ECB)
+            put("ECB-2300", WatchModel.GENERIC)
             // Module 5688: ECB-2200
-            put("ECB-2200", WatchModel.ECB)
+            put("ECB-2200", WatchModel.GENERIC)
             // Module 5682: ECB-S10
-            put("ECB-S10", WatchModel.ECB)
+            put("ECB-S10", WatchModel.GENERIC)
             put("GW-BX5600", WatchModel.GW_BX5600)
             put("MTG-B1000", WatchModel.MTG_B1000)
             put("STB-1000", WatchModel.GENERIC)
@@ -738,7 +746,10 @@ data object WatchInfo {
 
     /** The model attributes a device name resolves to; for tests. */
     @RequiresApi(Build.VERSION_CODES.O)
-    internal fun infoFor(name: String): ModelInfo = resolveModelInfo(resolveModel(name))
+    internal fun infoFor(name: String): ModelInfo {
+        val model = resolveModel(name)
+        return resolveModelInfo(model).copy(alwaysConnected = isAlwaysConnectedFor(name, model))
+    }
 
     /** Models whose face count differs from their WatchModel block (same protocol, more faces). */
     private val facesByName: Map<String, Int> =
@@ -763,20 +774,33 @@ data object WatchInfo {
     @RequiresApi(Build.VERSION_CODES.O)
     fun showsAppNotificationsNow(serviceFound: Boolean?): Boolean = (serviceFound ?: true) && hasAppNotifications
 
+    private val h5600FamilyNames = setOf("DW-H5600", "DW-GH5600", "GM-H5600", "GBX-H5600")
+
+    /** True when [watchName] is one of the exact H5600-family models supported by the app. */
+    fun isH5600Family(watchName: String): Boolean = modelNameOf(watchName).uppercase() in h5600FamilyNames
+
     /** Look up whether a watch model is always-connected by device name. */
     @RequiresApi(Build.VERSION_CODES.O)
     fun isAlwaysConnected(watchName: String): Boolean {
         if (watchName.isBlank()) return false
         val model = resolveModel(watchName)
-        return resolveModelInfo(model).alwaysConnected
+        return isAlwaysConnectedFor(watchName, model)
     }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun isAlwaysConnectedFor(
+        watchName: String,
+        model: WatchModel,
+    ): Boolean =
+        !modelNameOf(watchName).equals("GBD-H2000", ignoreCase = true) &&
+            resolveModelInfo(model).alwaysConnected
 
     /** Pure: build a complete new State from a device name. */
     @RequiresApi(Build.VERSION_CODES.O)
     private fun buildState(name: String): State {
         val shortName = deriveShortName(name)
         val model = resolveModel(name)
-        val info = resolveModelInfo(model)
+        val info = resolveModelInfo(model).copy(alwaysConnected = isAlwaysConnectedFor(name, model))
         return State(name = name, shortName = shortName, model = model, info = info)
     }
 

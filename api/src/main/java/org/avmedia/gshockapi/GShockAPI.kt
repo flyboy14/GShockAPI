@@ -36,6 +36,7 @@ import org.avmedia.gshockapi.model.SoundMode
 import org.avmedia.gshockapi.model.WatchFaceItem
 import org.avmedia.gshockapi.io.SettingsIO
 import org.avmedia.gshockapi.model.StepCounterData
+import org.json.JSONObject
 import timber.log.Timber
 import java.time.ZoneId
 
@@ -104,7 +105,6 @@ class GShockAPI(private val context: Context) : IGShockAPI {
 
     override suspend fun init(): Boolean {
         Timber.i(" >>> init called...")
-        IO.init()
 
         try {
             if (withTimeoutOrNull(INITIALIZATION_REQUEST_TIMEOUT_MS) { getAppInfo() } == null) {
@@ -905,7 +905,7 @@ class GShockAPI(private val context: Context) : IGShockAPI {
 
     override suspend fun getHourlyChime(): Boolean? = SettingsIO.readHourlyChime()
 
-    override suspend fun setHourlyChime(on: Boolean) = SettingsIO.writeHourlyChime(on)
+    override suspend fun setHourlyChime(enabled: Boolean) = SettingsIO.writeHourlyChime(enabled)
 
     override suspend fun setTimeFormat24h(is24h: Boolean) = SettingsIO.writeTimeFormat24h(is24h)
 

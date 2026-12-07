@@ -106,4 +106,34 @@ class RawSettingIOTest {
         assertEquals("first change kept", 0x08, packet!![1])
         assertEquals("second change applied", 0x6F, packet!![5])
     }
+
+    @Test
+    fun readTakesOnlyTheAnswerItsFilterAccepts() = runBlocking {
+        val sent = CopyOnWriteArrayList<String>()
+        RawSettingIO.sendRequestBytes = { bytes ->
+            sent += bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+            Thread {
+                Thread.sleep(20)
+                RawSettingIO.onReceived("54 00 02 40 00 00") // another activity: not accepted
+                Thread.sleep(20)
+                RawSettingIO.onReceived("54 00 01 40 01 02")
+            }.start()
+        }
+        val reply = RawSettingIO.read(byteArrayOf(0x54, 0x00, 0x01, 0x40, 0x00), 1_000) { it[2].toInt() == 0x01 }
+        assertEquals(listOf("54 00 01 40 00"), sent)
+        assertEquals("54 00 01 40 01 02", reply.frame!!.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) })
+        assertEquals(null, reply.failure)
+    }
+
+    @Test
+    fun readReportsATimeoutInPlainWords() = runBlocking {
+        RawSettingIO.sendRequestBytes = { }
+        val reply = RawSettingIO.read(byteArrayOf(0x55, 0x01), 100)
+        assertEquals(null, reply.frame)
+        assertTrue(reply.failure!!.contains("did not answer"))
+        // a later plain request for the same code is not blocked by the expired filter
+        packet = intArrayOf(0x55, 0x07)
+        RawSettingIO.sendRequest = { c -> Thread { Thread.sleep(10); RawSettingIO.onReceived(hex(packet!!)) }.start() }
+        assertArrayEquals(intArrayOf(0x55, 0x07), RawSettingIO.request(0x55))
+    }
 }
