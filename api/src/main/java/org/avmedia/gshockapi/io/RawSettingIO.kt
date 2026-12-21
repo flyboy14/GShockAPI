@@ -140,8 +140,11 @@ object RawSettingIO {
         }
     }
 
-    /** The answer to the one-byte request of [code] as frame bytes (code first), or null. */
-    suspend fun readFrame(code: Int): ByteArray? = read(byteArrayOf(code.toByte())).frame
+    /** What a read of [code] sends: the code alone, except 0x3D, which is read as `3D 30` and never bare (upstream API). */
+    fun requestFor(code: Int): ByteArray = if (code == 0x3D) byteArrayOf(0x3D, 0x30) else byteArrayOf(code.toByte())
+
+    /** The answer to the request of [code] ([requestFor]) as frame bytes (code first), or null. */
+    suspend fun readFrame(code: Int): ByteArray? = read(requestFor(code)).frame
 
     /** A checked writer (read, change only touched bytes, write with a write result, read back); [read] defaults to [readFrame]. */
     fun safeWriter(read: suspend (Int) -> ByteArray? = ::readFrame): SafeSettingWrite =
