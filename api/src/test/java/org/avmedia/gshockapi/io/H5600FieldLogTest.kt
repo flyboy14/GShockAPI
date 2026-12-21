@@ -69,15 +69,15 @@ class H5600FieldLogTest {
         assertEquals(345, a.cycleSeconds)
         assertEquals(0, a.sittingSeconds)
         assertEquals(249, a.otherSeconds)
-        assertEquals(16917, a.unnamedSeconds)
+        assertEquals(16917, a.stillSeconds)
         assertEquals(1249, a.activeSeconds)
         assertTrue(a.partsMatchTotal)
         // Running is one of the parts: without it the total would be 9 s off and the warning would fire.
         assertTrue(data.warnings.none { it.contains("differs") })
         assertEquals(1469, data.h5600!!.energyKcal)
         assertTrue(data.warnings.none { it.contains("provisional") })
-        // Energy slots are kcal x 128, cut to whole kcal: 1142 / 128 = 8 and 1604 / 128 = 12, both in hour 11 local.
-        assertEquals(20, data.h5600!!.hourlyKcal[11])
+        // Energy slots are kcal x 128, summed per hour before rounding: (1142 + 1604) / 128 = 21.45, both in hour 11 local.
+        assertEquals(21, data.h5600!!.hourlyKcal[11])
         assertEquals(12, data.hourlyByHour[11])
     }
 

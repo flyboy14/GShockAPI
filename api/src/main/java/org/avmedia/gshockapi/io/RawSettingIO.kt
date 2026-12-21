@@ -6,6 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.avmedia.gshockapi.ble.GetSetMode
+import org.avmedia.gshockapi.casio.WriteResult
 import org.avmedia.gshockapi.utils.Utils
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
@@ -37,7 +38,7 @@ object RawSettingIO {
     internal var sendRequest: (Int) -> Unit = { code -> IO.writeCmd(GetSetMode.GET, byteArrayOf(code.toByte())) }
     internal var sendPacket: (IntArray) -> Unit = { packet -> IO.writeCmd(GetSetMode.SET, Utils.byteArrayOfIntArray(packet)) }
     internal var sendRequestBytes: (ByteArray) -> Unit = { bytes -> IO.writeCmd(GetSetMode.GET, bytes) }
-    internal var sendChecked: suspend (ByteArray) -> Boolean = { bytes -> IO.writeChecked(GetSetMode.SET, bytes) }
+    internal var sendResult: suspend (ByteArray) -> WriteResult = { bytes -> IO.writeResult(GetSetMode.SET, bytes) }
 
     /** The watch answers a settings read within 10 s. */
     const val READ_TIMEOUT_MS = 10_000L
@@ -148,10 +149,19 @@ object RawSettingIO {
             read = read,
             write = { frame ->
                 Timber.i("RawSettingIO write: ${frame.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }}")
-                if (!sendChecked(frame)) throw WriteNotConfirmed("no write result")
+                val result = sendResult(frame)
+                if (!result.ok) throw WriteNotConfirmed(writeWords(result), result.status)
             },
             settle = { delay(settleMs) },
         )
+
+    /** How a checked write ended, for the log: "confirmed", "write refused (status 3)" or "no write result". */
+    fun writeWords(result: WriteResult): String =
+        when {
+            result.ok -> "confirmed"
+            result.status != null -> "write refused (status ${result.status})"
+            else -> "no write result"
+        }
 
     /** Runs [block] holding the same per-code lock as [modify] (for packets read through another IO). */
     suspend fun <T> withLock(code: Int, block: suspend () -> T): T = lock(code).withLock { block() }

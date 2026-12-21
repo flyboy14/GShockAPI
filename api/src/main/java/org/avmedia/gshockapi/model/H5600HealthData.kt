@@ -26,7 +26,7 @@ data class H5600HealthData(
     val stepGoal: Int? = null,
     /** True when the watch reports LifeLog data not yet transferred; null when unknown. */
     val lifeLogPending: Boolean? = null,
-    /** True when the watch reports workout (ActivityLog) data pending; null when unknown. */
+    /** True when the watch reports workout (ActivityLog) data pending (0x28 frame byte 7 is 1 or 2); null when unknown. */
     val activityLogPending: Boolean? = null,
     /** Sleep and Nightly Recharge from sections 0x53 and 0x5A; null on a transfer without them. */
     val sleep: SleepData? = null,
@@ -43,10 +43,24 @@ data class H5600HealthData(
      */
     val hourlyKcal: List<Int?> = emptyList(),
     /**
+     * The hours of days before the read's day that its 5-minute slots reach into (the first read after midnight brings
+     * the evening's last slots), oldest first: steps and kcal of this read's slots only, like [hourlyKcal].
+     */
+    val earlierHours: List<DatedHour> = emptyList(),
+    /**
      * Heart rate per 2-minute slot from section 0x52, oldest first, watch local time; only slots with a valid value. A read
      * carries only the slots since the last read; the app lays them over the stored day.
      */
     val heartRateSlots: List<HeartRateSlot> = emptyList(),
+)
+
+/** One hour of a day before the read's own: the sum of the read's step slots and their energy in kcal (null: no slot). */
+@Keep
+data class DatedHour(
+    val date: java.time.LocalDate,
+    val hour: Int,
+    val steps: Int?,
+    val kcal: Int?,
 )
 
 /**
@@ -107,7 +121,8 @@ data class HeartRateSamples(
 /**
  * Activity time for the day, as the watch classifies it, in seconds.
  * Running, walking, cycling, sitting and other add up to [activeSeconds] (verified against field logs).
- * [unnamedSeconds] is a seventh value of the same group whose meaning is not known; it is no activity category.
+ * [sittingSeconds] corresponds to "Time Spent Sitting" in Casio data schemas, but evaluates to 0 on current watches.
+ * [stillSeconds] is accumulated time spent still / stationary with little to no movement (correlates with 0x10 status records).
  */
 @Keep
 data class ActivitySeconds(
@@ -116,14 +131,14 @@ data class ActivitySeconds(
     val cycleSeconds: Int,
     val sittingSeconds: Int,
     val otherSeconds: Int,
-    val unnamedSeconds: Int,
+    val stillSeconds: Int,
     val activeSeconds: Int,
 ) {
     @Deprecated("Renamed", ReplaceWith("sittingSeconds"))
     val zeroSeconds: Int get() = sittingSeconds
 
-    @Deprecated("Renamed: its meaning is not known", ReplaceWith("unnamedSeconds"))
-    val stillSeconds: Int get() = unnamedSeconds
+    @Deprecated("Renamed", ReplaceWith("stillSeconds"))
+    val unnamedSeconds: Int get() = stillSeconds
 
     /** True when the parts add up to the total, as they do on every verified read. */
     val partsMatchTotal: Boolean
